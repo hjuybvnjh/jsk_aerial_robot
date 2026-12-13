@@ -8,15 +8,17 @@ from gazebo_msgs.srv import ApplyBodyWrench, ApplyBodyWrenchRequest, BodyRequest
 from geometry_msgs.msg import Point, Vector3, Wrench, WrenchStamped
 
 # [force (world frame) [N], torque (world frame) [Nm], duration [s]]
+# only the horizontal force for now, since z is hard to handle due to the disturbance
+# the direction is turned so that the robot under the admittance control returns around the start position
 WRENCH_SEQUENCE = [
     [[0.0, 0.0, 0.0], [0.0, 0.0, 0.0], 3.0],
     [[2.0, 0.0, 0.0], [0.0, 0.0, 0.0], 5.0],
     [[0.0, 0.0, 0.0], [0.0, 0.0, 0.0], 3.0],
     [[0.0, -2.0, 0.0], [0.0, 0.0, 0.0], 5.0],
     [[0.0, 0.0, 0.0], [0.0, 0.0, 0.0], 3.0],
-    [[0.0, 0.0, -1.0], [0.0, 0.0, 0.0], 5.0],
+    [[-2.0, 0.0, 0.0], [0.0, 0.0, 0.0], 5.0],
     [[0.0, 0.0, 0.0], [0.0, 0.0, 0.0], 3.0],
-    [[0.0, 0.0, 0.0], [0.0, 0.0, 0.3], 5.0],
+    [[0.0, 2.0, 0.0], [0.0, 0.0, 0.0], 5.0],
     [[0.0, 0.0, 0.0], [0.0, 0.0, 0.0], 3.0],
 ]
 

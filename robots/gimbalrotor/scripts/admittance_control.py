@@ -1,11 +1,13 @@
 #!/usr/bin/env python
 # -*- coding: utf-8 -*-
 
-# admittance control (x, y, yaw) based on the momentum-observer external wrench estimation
+# admittance control (x, y) based on the momentum-observer external wrench estimation
 #   M_a * dv/dt + D_a * v = F_ext
 # the bias of the estimation is removed in CoG frame, since it mainly comes from the body-fixed model error,
 # then the admittance is integrated in world frame.
-# the reference trajectory is sent to the flight navigator in POS_VEL_MODE, z is kept by the original controller
+# the reference trajectory is sent to the flight navigator in POS_VEL_MODE.
+# z and yaw are not handled (z is hard due to the disturbance): z is kept by the original controller,
+# and yaw is held at the value when the admittance control starts.
 
 import math
 import numpy as np
@@ -25,21 +27,16 @@ class AdmittanceControl:
         robot_ns = rospy.get_param("~robot_ns", "gimbalrotor")
 
         self.rate = rospy.get_param("~rate", 100.0)
-        # virtual inertia and damping for x/y [kg], [Ns/m] and yaw [kgm^2], [Nms/rad]
+        # virtual inertia and damping for x/y [kg], [Ns/m]
         self.mass = rospy.get_param("~mass", 2.0)
         self.damping = rospy.get_param("~damping", 4.0)
-        self.inertia_yaw = rospy.get_param("~inertia_yaw", 0.2)
-        self.damping_yaw = rospy.get_param("~damping_yaw", 0.4)
-        # deadband to reject the estimation noise and residual bias [N], [Nm]
+        # deadband to reject the estimation noise and residual bias [N]
         self.force_deadband = rospy.get_param("~force_deadband", 0.5)
-        self.torque_deadband = rospy.get_param("~torque_deadband", 0.05)
         # limits for safety
         self.max_vel = rospy.get_param("~max_vel", 0.5)  # [m/s]
-        self.max_omega = rospy.get_param("~max_omega", 0.5)  # [rad/s]
         self.max_pos_err = rospy.get_param(
             "~max_pos_err", 0.3
         )  # max distance between reference and current position [m]
-        self.max_yaw_err = rospy.get_param("~max_yaw_err", 0.3)  # [rad]
         # bias estimation: averaged for calib_duration right after enabled, then tracked by a slow LPF (disabled if <= 0)
         self.calib_duration = rospy.get_param("~calib_duration", 2.0)  # [s]
         self.bias_time_constant = rospy.get_param("~bias_time_constant", 0.0)  # [s]
@@ -63,8 +60,7 @@ class AdmittanceControl:
     def reset(self):
         self.ref_pos = None  # [x, y]
         self.ref_vel = np.zeros(2)
-        self.ref_yaw = None
-        self.ref_omega = 0.0
+        self.ref_yaw = None  # held during the admittance control
         self.bias = np.zeros(6)  # in CoG frame
         self.calib_sum = np.zeros(6)
         self.calib_count = 0
@@ -158,12 +154,10 @@ class AdmittanceControl:
         # remove the bias in CoG frame, then convert to world frame
         wrench = self.wrench - self.bias
         force_w = rot.dot(wrench[:3])
-        torque_w = rot.dot(wrench[3:])
         force = self.deadband(force_w[:2], self.force_deadband)
-        torque = self.deadband(torque_w[2:], self.torque_deadband)[0]
 
         # slowly track the bias only when no interaction is detected
-        if self.bias_time_constant > 0 and np.linalg.norm(force) == 0 and torque == 0:
+        if self.bias_time_constant > 0 and np.linalg.norm(force) == 0:
             alpha = dt / (self.bias_time_constant + dt)
             self.bias += alpha * (self.wrench - self.bias)
 
@@ -172,20 +166,14 @@ class AdmittanceControl:
         speed = np.linalg.norm(self.ref_vel)
         if speed > self.max_vel:
             self.ref_vel *= self.max_vel / speed
-        self.ref_omega = self.admittance(self.ref_omega, torque, self.inertia_yaw, self.damping_yaw, dt)
-        self.ref_omega = float(np.clip(self.ref_omega, -self.max_omega, self.max_omega))
 
         self.ref_pos += self.ref_vel * dt
-        self.ref_yaw = self.ref_yaw + self.ref_omega * dt
 
         # keep the reference close to the robot, e.g., when the robot is blocked by the environment
         err = self.ref_pos - curr_pos
         dist = np.linalg.norm(err)
         if dist > self.max_pos_err:
             self.ref_pos = curr_pos + err * self.max_pos_err / dist
-        yaw_err = math.atan2(math.sin(self.ref_yaw - curr_yaw), math.cos(self.ref_yaw - curr_yaw))
-        self.ref_yaw = curr_yaw + float(np.clip(yaw_err, -self.max_yaw_err, self.max_yaw_err))
-        self.ref_yaw = math.atan2(math.sin(self.ref_yaw), math.cos(self.ref_yaw))
 
         msg = FlightNav()
         msg.header.stamp = rospy.Time.now()
@@ -196,9 +184,8 @@ class AdmittanceControl:
         msg.target_pos_y = self.ref_pos[1]
         msg.target_vel_x = self.ref_vel[0]
         msg.target_vel_y = self.ref_vel[1]
-        msg.yaw_nav_mode = FlightNav.POS_VEL_MODE
+        msg.yaw_nav_mode = FlightNav.POS_MODE
         msg.target_yaw = self.ref_yaw
-        msg.target_omega_z = self.ref_omega
         msg.pos_z_nav_mode = FlightNav.NO_NAVIGATION
         self.nav_pub.publish(msg)
 
@@ -207,7 +194,6 @@ class AdmittanceControl:
         debug.header.frame_id = "world"
         debug.wrench.force.x = force[0]
         debug.wrench.force.y = force[1]
-        debug.wrench.torque.z = torque
         self.debug_pub.publish(debug)
 
     def run(self):
