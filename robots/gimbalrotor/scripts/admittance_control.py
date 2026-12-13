@@ -35,10 +35,14 @@ class AdmittanceControl:
         self.calib_samples = []
 
     def wrenchCallback(self, msg):
-        self.force = np.array([msg.wrench.force.x, msg.wrench.force.y])
+        # TODO: msg.wrench.force（world座標系）の x, y 成分を2次元の np.array にして self.force に入れる
+        pass
 
     def update(self, dt):
-        if self.ri.getFlightState() != self.ri.HOVER_STATE or self.force is None:
+        if self.force is None:
+            rospy.logwarn_throttle(5.0, "no external force is received, check wrenchCallback")
+            return
+        if self.ri.getFlightState() != self.ri.HOVER_STATE:
             self.reset()
             return
         pos = self.ri.getCogPos()
@@ -65,19 +69,23 @@ class AdmittanceControl:
             force *= (norm - self.deadband) / norm  # keep the direction
 
         # 3. admittance: M dv/dt + D v = F
-        self.ref_vel += (force - self.damping * self.ref_vel) / self.mass * dt
+        # TODO: 上の式を時間刻み dt で離散化して（オイラー法など）、次の2つを更新する
+        #   - self.ref_vel: 目標速度 [vx, vy] [m/s]。force, self.mass, self.damping を使う
+        #   - self.ref_pos[:2]: 目標位置 [x, y] [m]。self.ref_vel を積分する
+
+        # safety limits (do not remove)
         speed = np.linalg.norm(self.ref_vel)
         if speed > self.max_vel:
             self.ref_vel *= self.max_vel / speed
-        self.ref_pos[:2] += self.ref_vel * dt
-
-        # keep the reference close to the robot, e.g., when the robot is blocked by the environment
         err = self.ref_pos[:2] - pos[:2]
         if np.linalg.norm(err) > self.max_pos_err:
+            # keep the reference close to the robot, e.g., when the robot is blocked by the environment
             self.ref_pos[:2] = pos[:2] + err * self.max_pos_err / np.linalg.norm(err)
 
         # 4. send the reference position and velocity (yaw is not sent, so it is kept)
-        self.ri.navigate(pos=self.ref_pos, lin_vel=np.append(self.ref_vel, 0.0))
+        # TODO: self.ri.navigate(pos=..., lin_vel=...) で目標を送る。どちらも3次元 [x, y, z] で渡す
+        #   - pos: self.ref_pos（z は開始時の高さのまま）
+        #   - lin_vel: self.ref_vel に z 方向の速度 0 を足したもの
 
     def run(self):
         rate = rospy.Rate(self.rate)
