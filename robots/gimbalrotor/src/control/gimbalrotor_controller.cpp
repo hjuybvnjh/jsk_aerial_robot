@@ -4,21 +4,7 @@ using namespace std;
 
 namespace aerial_robot_control
 {
-GimbalrotorController::GimbalrotorController()
-  : PoseLinearController(),
-    wrench_compensation_flag_(false),
-    wrench_compensation_mask_(Eigen::VectorXd::Zero(6)),
-    compensation_wrench_(Eigen::VectorXd::Zero(6)),
-    wrench_compensation_start_delay_(0.5),
-    wrench_compensation_average_duration_(1.0),
-    wrench_compensation_force_std_thresh_(0.5),
-    wrench_compensation_torque_std_thresh_(0.05),
-    compensation_sum_(Eigen::VectorXd::Zero(6)),
-    compensation_sq_sum_(Eigen::VectorXd::Zero(6)),
-    compensation_sample_num_(0),
-    compensation_active_(false),
-    hover_start_time_(-1),
-    applied_compensation_wrench_(Eigen::VectorXd::Zero(6))
+GimbalrotorController::GimbalrotorController() : PoseLinearController()
 {
 }
 
@@ -52,7 +38,7 @@ void GimbalrotorController::initialize(ros::NodeHandle nh, ros::NodeHandle nhp,
   nhp_.param("tf_prefix", tf_prefix, std::string(""));
   {
     // the estimation thread is already running
-    std::lock_guard<std::mutex> lock(compensation_mutex_);
+    std::lock_guard<std::mutex> lock(wrench_cog_pub_mutex_);
     cog_frame_id_ = tf::resolve(tf_prefix, std::string("cog"));
     estimate_external_wrench_cog_pub_ = nh_.advertise<geometry_msgs::WrenchStamped>("estimated_external_wrench_cog", 1);
   }
@@ -61,12 +47,6 @@ void GimbalrotorController::initialize(ros::NodeHandle nh, ros::NodeHandle nhp,
 void GimbalrotorController::reset()
 {
   PoseLinearController::reset();
-
-  // PID is also reset, so nothing to hand over
-  compensation_active_ = false;
-  hover_start_time_ = -1;
-  applied_compensation_wrench_ = Eigen::VectorXd::Zero(6);
-  resetCompensationAverage();
 
   setAttitudeGains();
 }
@@ -78,47 +58,14 @@ void GimbalrotorController::rosParamInit()
   getParam<bool>(control_nh, "gimbal_calc_in_fc", gimbal_calc_in_fc_, true);
   getParam<bool>(control_nh, "hovering_approximate", hovering_approximate_, false);
   getParam<bool>(control_nh, "underactuate", underactuate_, false);
-
-  getParam<bool>(control_nh, "wrench_compensation_flag", wrench_compensation_flag_, false);
-  std::vector<double> mask;
-  control_nh.param("wrench_compensation_mask", mask, std::vector<double>{1, 1, 1, 0, 0, 1});
-  getParam<double>(control_nh, "wrench_compensation_start_delay", wrench_compensation_start_delay_, 0.5);
-  getParam<double>(control_nh, "wrench_compensation_average_duration", wrench_compensation_average_duration_, 1.0);
-  getParam<double>(control_nh, "wrench_compensation_force_std_thresh", wrench_compensation_force_std_thresh_, 0.5);
-  getParam<double>(control_nh, "wrench_compensation_torque_std_thresh", wrench_compensation_torque_std_thresh_, 0.05);
-  if (mask.size() != 6)
-  {
-    ROS_ERROR("wrench_compensation_mask should have 6 elements, disable compensation");
-    wrench_compensation_flag_ = false;
-    mask.assign(6, 0);
-  }
-  {
-    // the estimation thread is already running
-    std::lock_guard<std::mutex> lock(compensation_mutex_);
-    wrench_compensation_mask_ = Eigen::Map<Eigen::VectorXd>(mask.data(), 6);
-  }
-
-  if (wrench_compensation_flag_ && !wrench_estimate_flag_)
-  {
-    ROS_ERROR("wrench compensation requires wrench_estimate_flag, disable compensation");
-    wrench_compensation_flag_ = false;
-  }
-  if (wrench_compensation_flag_ && underactuate_)
-  {
-    ROS_ERROR("wrench compensation is not supported in underactuate mode, disable compensation");
-    wrench_compensation_flag_ = false;
-  }
 }
 
 void GimbalrotorController::externalWrenchEstimate()
 {
   PoseLinearController::externalWrenchEstimate();
 
-  // whether to use this value is decided in the control thread (see updateWrenchCompensation)
-  std::lock_guard<std::mutex> lock(compensation_mutex_);
-  compensation_wrench_ = wrench_compensation_mask_.cwiseProduct(est_external_wrench_);
-
   /* publish the estimated wrench in CoG frame (force is in world frame in the original topic) */
+  std::lock_guard<std::mutex> lock(wrench_cog_pub_mutex_);
   if (!estimate_external_wrench_cog_pub_)
     return;
   if (navigator_->getNaviState() != aerial_robot_navigation::HOVER_STATE &&
@@ -141,107 +88,6 @@ void GimbalrotorController::externalWrenchEstimate()
   estimate_external_wrench_cog_pub_.publish(msg);
 }
 
-const Eigen::VectorXd GimbalrotorController::getCompensationWrench()
-{
-  std::lock_guard<std::mutex> lock(compensation_mutex_);
-  return compensation_wrench_;
-}
-
-Eigen::VectorXd GimbalrotorController::updateWrenchCompensation()
-{
-  // the estimated value is kept when the estimation is stopped, so compensate only in hovering
-  bool hovering = navigator_->getNaviState() == aerial_robot_navigation::HOVER_STATE;
-  double now = ros::Time::now().toSec();
-  if (!hovering)
-    hover_start_time_ = -1;
-  else if (hover_start_time_ < 0)
-    hover_start_time_ = now;
-
-  if (!compensation_active_)
-  {
-    if (!hovering)
-    {
-      resetCompensationAverage();
-      return Eigen::VectorXd::Zero(6);
-    }
-
-    // wait for the convergence of the estimation, then average it
-    if (now - hover_start_time_ < wrench_compensation_start_delay_)
-      return Eigen::VectorXd::Zero(6);
-
-    Eigen::VectorXd wrench = getCompensationWrench();
-    compensation_sum_ += wrench;
-    compensation_sq_sum_ += wrench.cwiseProduct(wrench);
-    compensation_sample_num_++;
-    if (now - hover_start_time_ < wrench_compensation_start_delay_ + wrench_compensation_average_duration_)
-      return Eigen::VectorXd::Zero(6);
-
-    Eigen::VectorXd mean = compensation_sum_ / compensation_sample_num_;
-    Eigen::VectorXd std_dev =
-        (compensation_sq_sum_ / compensation_sample_num_ - mean.cwiseProduct(mean)).cwiseMax(0).cwiseSqrt();
-    resetCompensationAverage();
-
-    if (std_dev.head(3).maxCoeff() > wrench_compensation_force_std_thresh_ ||
-        std_dev.tail(3).maxCoeff() > wrench_compensation_torque_std_thresh_)
-    {
-      // e.g., the robot is touched, so retry the averaging without waiting for the convergence again
-      ROS_WARN_STREAM("estimated external wrench fluctuates (std: " << std_dev.transpose()
-                                                                    << "), retry averaging for wrench compensation");
-      hover_start_time_ = now - wrench_compensation_start_delay_;
-      return Eigen::VectorXd::Zero(6);
-    }
-
-    // hand over the disturbance held by the I term to the compensation
-    applied_compensation_wrench_ = mean;
-    handOverIntegralTerm(applied_compensation_wrench_, true);
-    compensation_active_ = true;
-    ROS_INFO_STREAM("start external wrench compensation: " << applied_compensation_wrench_.transpose()
-                                                           << " (std: " << std_dev.transpose() << ")");
-    // the PID result in this cycle still includes the original I term
-    return Eigen::VectorXd::Zero(6);
-  }
-
-  if (!hovering)
-  {
-    // hand back the compensation to the I term to keep supporting the disturbance (e.g., in landing)
-    handOverIntegralTerm(applied_compensation_wrench_, false);
-    compensation_active_ = false;
-    ROS_INFO_STREAM("stop external wrench compensation: " << applied_compensation_wrench_.transpose());
-    // the PID result in this cycle does not include the handed back I term yet
-    return applied_compensation_wrench_;
-  }
-
-  applied_compensation_wrench_ = getCompensationWrench();
-  return applied_compensation_wrench_;
-}
-
-void GimbalrotorController::resetCompensationAverage()
-{
-  compensation_sum_ = Eigen::VectorXd::Zero(6);
-  compensation_sq_sum_ = Eigen::VectorXd::Zero(6);
-  compensation_sample_num_ = 0;
-}
-
-void GimbalrotorController::handOverIntegralTerm(const Eigen::VectorXd& wrench, bool to_compensation)
-{
-  // the compensation gives -wrench, so the I term (acc unit) is shifted by +wrench to keep the total command
-  double sign = to_compensation ? 1.0 : -1.0;
-  Eigen::Vector3d ang_acc = gimbalrotor_robot_model_->getInertia<Eigen::Matrix3d>().inverse() * wrench.tail(3);
-  double mass = gimbalrotor_robot_model_->getMass();
-  std::vector<std::pair<int, double>> shifts = {
-      { X, wrench(0) / mass }, { Y, wrench(1) / mass }, { Z, wrench(2) / mass }, { YAW, ang_acc.z() }
-  };
-
-  for (const auto& shift : shifts)
-  {
-    auto& pid = pid_controllers_.at(shift.first);
-    if (pid.getIGain() == 0 || shift.second == 0)
-      continue;
-    // calculate from the I term instead of the integrated error, since the I term may be saturated
-    pid.setErrI((pid.getITerm() + sign * shift.second) / pid.getIGain());
-  }
-}
-
 bool GimbalrotorController::update()
 {
   sendGimbalCommand();
@@ -261,15 +107,6 @@ void GimbalrotorController::controlCore()
   tf::Matrix3x3 uav_rot = estimator_->getOrientation(Frame::COG, estimate_mode_);
   tf::Vector3 target_acc_w(pid_controllers_.at(X).result(), pid_controllers_.at(Y).result(),
                            pid_controllers_.at(Z).result());
-
-  /* feedforward compensation of the estimated external wrench */
-  Eigen::VectorXd compensation_wrench = Eigen::VectorXd::Zero(6);
-  if (wrench_compensation_flag_)
-  {
-    compensation_wrench = updateWrenchCompensation();
-    target_acc_w -= tf::Vector3(compensation_wrench(0), compensation_wrench(1), compensation_wrench(2)) /
-                    gimbalrotor_robot_model_->getMass();
-  }
 
   tf::Vector3 target_acc_dash = (tf::Matrix3x3(tf::createQuaternionFromYaw(rpy_.z()))).inverse() * target_acc_w;
   tf::Vector3 target_acc_cog = uav_rot.inverse() * target_acc_w;
@@ -293,12 +130,10 @@ void GimbalrotorController::controlCore()
   else
     target_wrench_acc_cog.tail(3) = Eigen::Vector3d(target_ang_acc_x, target_ang_acc_y, target_ang_acc_z) + gyro;
 
-  Eigen::Vector3d compensation_ang_acc = inertia.inverse() * compensation_wrench.tail(3);
-  target_wrench_acc_cog.tail(3) -= compensation_ang_acc;
-
-  /* target wrench in CoG frame for external wrench estimation, which should include the compensation term */
+  /* target wrench in CoG frame for external wrench estimation */
   Eigen::VectorXd target_wrench_cog = Eigen::VectorXd::Zero(6);
-  target_wrench_cog.head(3) = gimbalrotor_robot_model_->getMass() * Eigen::Vector3d(target_acc_cog.x(), target_acc_cog.y(), target_acc_cog.z());
+  target_wrench_cog.head(3) =
+      gimbalrotor_robot_model_->getMass() * Eigen::Vector3d(target_acc_cog.x(), target_acc_cog.y(), target_acc_cog.z());
   target_wrench_cog.tail(3) = inertia * target_wrench_acc_cog.tail(3);
   setTargetWrenchCog(target_wrench_cog);
 
@@ -436,7 +271,7 @@ void GimbalrotorController::controlCore()
 
     last_col += rotor_coef_;
   }
-  candidate_yaw_term_ = (pid_controllers_.at(YAW).result() - compensation_ang_acc.z()) * max_yaw_scale;
+  candidate_yaw_term_ = pid_controllers_.at(YAW).result() * max_yaw_scale;
 
   /* calculate target full thrusts and gimbal angles (considering full components)*/
   last_col = 0;
