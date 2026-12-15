@@ -36,7 +36,8 @@ class AdmittanceControl:
 
     def wrenchCallback(self, msg):
         # TODO: msg.wrench.force（world座標系）の x, y 成分を2次元の np.array にして self.force に入れる
-        pass
+       
+        self.force = np.array([msg.wrench.force.x,msg.wrench.force.y])
 
     def update(self, dt):
         if self.force is None:
@@ -72,6 +73,8 @@ class AdmittanceControl:
         # TODO: 上の式を時間刻み dt で離散化して（オイラー法など）、次の2つを更新する
         #   - self.ref_vel: 目標速度 [vx, vy] [m/s]。force, self.mass, self.damping を使う
         #   - self.ref_pos[:2]: 目標位置 [x, y] [m]。self.ref_vel を積分する
+        self.ref_vel += (force - self.damping * self.ref_vel) * dt / self.mass
+        self.ref_pos[:2] += self.ref_vel * dt
 
         # safety limits (do not remove)
         speed = np.linalg.norm(self.ref_vel)
@@ -86,6 +89,7 @@ class AdmittanceControl:
         # TODO: self.ri.navigate(pos=..., lin_vel=...) で目標を送る。どちらも3次元 [x, y, z] で渡す
         #   - pos: self.ref_pos（z は開始時の高さのまま）
         #   - lin_vel: self.ref_vel に z 方向の速度 0 を足したもの
+        self.ri.navigate(pos = self.ref_pos , lin_vel= np.array(self.ref_vel.tolist()+[0.0]))
 
     def run(self):
         rate = rospy.Rate(self.rate)
