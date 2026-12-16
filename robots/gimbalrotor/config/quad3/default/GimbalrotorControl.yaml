@@ -32,7 +32,7 @@ controller:
     force_landing_descending_rate: -0.5
 
   roll_pitch:
-    p_gain: 18.0
+    p_gain: 24.0
     i_gain: 1.0
     d_gain: 20.0
     limit_sum: 20.0
@@ -45,7 +45,7 @@ controller:
   yaw:
     p_gain: 6.0
     i_gain: 1.0
-    d_gain: 2.0
+    d_gain: 3.0
     limit_err_p: 0.4
     limit_sum: 20.0
     limit_p: 20.0
