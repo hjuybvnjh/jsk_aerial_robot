@@ -18,7 +18,7 @@ class AdmittanceControl:
         self.rate = rospy.get_param("~rate", 100.0)  # [Hz]
         self.mass = rospy.get_param("~mass", 2.0)  # virtual mass M [kg]
         self.damping = rospy.get_param("~damping", 4.0)  # virtual damping D [Ns/m]
-        self.deadband = rospy.get_param("~deadband", 0.5)  # ignore the force smaller than this [N]
+        self.deadband = rospy.get_param("~deadband", 1.0)  # ignore the force smaller than this [N]
         self.max_vel = rospy.get_param("~max_vel", 0.5)  # [m/s]
         self.max_pos_err = rospy.get_param("~max_pos_err", 0.3)  # max distance from the robot to the reference [m]
         self.calib_duration = rospy.get_param("~calib_duration", 2.0)  # [s]
