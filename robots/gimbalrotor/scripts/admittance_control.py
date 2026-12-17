@@ -14,6 +14,7 @@ from geometry_msgs.msg import WrenchStamped
 
 class AdmittanceControl:
     def __init__(self):
+        self.all_time=0
         self.ri = RobotInterface(robot_ns=rospy.get_param("~robot_ns", "/gimbalrotor"))
         self.rate = rospy.get_param("~rate", 100.0)  # [Hz]
         self.mass = rospy.get_param("~mass", 2.0)  # virtual mass M [kg]
@@ -40,6 +41,7 @@ class AdmittanceControl:
         self.force = np.array([msg.wrench.force.x,msg.wrench.force.y])
 
     def update(self, dt):
+        
         if self.force is None:
             rospy.logwarn_throttle(5.0, "no external force is received, check wrenchCallback")
             return
@@ -89,6 +91,16 @@ class AdmittanceControl:
         # TODO: self.ri.navigate(pos=..., lin_vel=...) で目標を送る。どちらも3次元 [x, y, z] で渡す
         #   - pos: self.ref_pos（z は開始時の高さのまま）
         #   - lin_vel: self.ref_vel に z 方向の速度 0 を足したもの
+        past=self.all_time
+        self.all_time+=dt
+        if int(past)!=int(self.all_time):
+            print(f"""[admittance_control]
+time:{self.all_time}
+force: {self.force}
+speed: {speed}
+ref_pos: {self.ref_pos}
+vel: {self.ref_vel}
+""")
         self.ri.navigate(pos = self.ref_pos , lin_vel= np.array(self.ref_vel.tolist()+[0.0]))
 
     def run(self):
