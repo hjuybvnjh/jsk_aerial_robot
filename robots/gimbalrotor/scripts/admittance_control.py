@@ -17,12 +17,16 @@ class AdmittanceControl:
         self.all_time=0
         self.ri = RobotInterface(robot_ns=rospy.get_param("~robot_ns", "/gimbalrotor"))
         self.rate = rospy.get_param("~rate", 100.0)  # [Hz]
-        self.mass = rospy.get_param("~mass", 2.0)  # virtual mass M [kg]
+        self.mass = rospy.get_param("~mass", 0.5)  # virtual mass M [kg]
         self.damping = rospy.get_param("~damping", 4.0)  # virtual damping D [Ns/m]
         self.deadband = rospy.get_param("~deadband", 1.0)  # ignore the force smaller than this [N]
+        self.deadband_center = np.zeros(2)
         self.max_vel = rospy.get_param("~max_vel", 0.5)  # [m/s]
         self.max_pos_err = rospy.get_param("~max_pos_err", 0.3)  # max distance from the robot to the reference [m]
         self.calib_duration = rospy.get_param("~calib_duration", 2.0)  # [s]
+        self.cutoff_duration = rospy.get_param("~cutoff_duration", 1.0)  # [s]
+        self.last_time=0
+        self.last_force=np.zeros(2)
 
         self.force = None  # estimated external force [fx, fy] in world frame
         self.reset()
@@ -65,11 +69,15 @@ class AdmittanceControl:
         # 2. remove the bias and the small force (noise)
         #    the bias is removed in world frame, assuming that the attitude in hovering does not change much
         force = self.force - self.bias
-        norm = np.linalg.norm(force)
+        norm = np.linalg.norm(force-self.deadband_center)
         if norm < self.deadband:
+            self.deadband_center/=1.005
             force = np.zeros(2)
         else:
-            force *= (norm - self.deadband) / norm  # keep the direction
+            force *= (norm - self.deadband ) / norm  # keep the direction
+            center_norm=np.linalg.norm(self.deadband_center)
+            if center_norm+norm*0.01< self.deadband*0.6:
+                self.deadband_center-=force*0.01
 
         # 3. admittance: M dv/dt + D v = F
         # TODO: 上の式を時間刻み dt で離散化して（オイラー法など）、次の2つを更新する
@@ -100,7 +108,9 @@ force: {self.force}
 speed: {speed}
 ref_pos: {self.ref_pos}
 vel: {self.ref_vel}
+deadband_center: {self.deadband_center}
 """)
+        
         self.ri.navigate(pos = self.ref_pos , lin_vel= np.array(self.ref_vel.tolist()+[0.0]))
 
     def run(self):
