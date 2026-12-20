@@ -75,9 +75,10 @@ class AdmittanceControl:
             force = np.zeros(2)
         else:
             force *= (norm - self.deadband ) / norm  # keep the direction
+            self.deadband_center-=force*0.01
             center_norm=np.linalg.norm(self.deadband_center)
-            if center_norm+norm*0.01< self.deadband*0.6:
-                self.deadband_center-=force*0.01
+            if center_norm>self.deadband*0.6:
+                self.deadband_center*=self.deadband*0.6/center_norm
 
         # 3. admittance: M dv/dt + D v = F
         # TODO: 上の式を時間刻み dt で離散化して（オイラー法など）、次の2つを更新する

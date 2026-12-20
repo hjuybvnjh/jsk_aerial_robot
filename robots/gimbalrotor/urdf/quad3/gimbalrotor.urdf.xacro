@@ -3,7 +3,7 @@
   <link name="main_body">
     <inertial>
       <origin xyz="-0.00003036 -0.00019465 -0.01998286" rpy="0 0 0"/>
-      <mass value="1.22563033"/>
+      <mass value="1.82563033"/>
       <inertia ixx="0.02532381" ixy="0.00003750" ixz="-0.00001361" iyy="0.02532297" iyz="-0.00001646" izz="0.03728789"/>
     </inertial>
     <visual>
